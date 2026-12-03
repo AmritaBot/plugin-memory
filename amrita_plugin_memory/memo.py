@@ -1,6 +1,6 @@
 """L1 备忘录 — 常驻注入的 LLM 管理用户元信息。
 
-- 存储：per-uni_id 单行（``QQPlatform_Private_{qq}`` / ``QQPlatform_Group_{id}``）
+- 存储：per-uni_id 单行（``QQPlatform_Private_{qq}`` / ``QQPlatform_Group_{id}`` 等跨平台主键）
 - 注入：pre-completion hook，群聊注入群 memo，私聊注入个人 memo
 - 维护：LLM 通过 ``update_memo`` 工具整篇替换，服务端做字数硬校验
 """
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any, cast
 
 import aiologic
 from amrita.plugins.chat.runtime import try_get_amrita_ctx
@@ -101,8 +102,12 @@ async def _setup_memo_hook() -> None:
         amrita_ctx = try_get_amrita_ctx(event.chat_object)
         if amrita_ctx is None:
             return
+        ctx_map = cast(dict[str, Any], amrita_ctx)
+        target = ctx_map.get("envelope") or ctx_map.get("event")
+        if target is None:
+            return
         # 群聊事件 → 群 uni_id；私聊事件 → 个人 uni_id
-        uni_id = get_uni_user_id(amrita_ctx["event"])
+        uni_id = get_uni_user_id(target)
         memo = await get_memo(uni_id)
         if not memo:
             return

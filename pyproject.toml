@@ -1,18 +1,20 @@
 [project]
 name = "amrita_plugin_memory"
 description = "Amrita长期记忆插件"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
     "aiohttp>=3.13.3",
     "aiologic>=0.16.0",
-    "amrita-core>=1.0.0,<2.0.0",
-    "amrita>=1.10",
+    "amrita-core>=1.4.0,<2.0.0",
+    "amrita>=1.22.0,<2.0.0",
     "chromadb>=1.5.8",
     "click>=8.1",
-    "nonebot-plugin-amrita>=0.4.0",
+    "nonebot-plugin-alconna>=0.62.1,<1.0.0",
+    "nonebot-plugin-amrita>=0.5.1",
     "nonebot-plugin-apscheduler>=0.5.0",
     "nonebot-plugin-localstore>=0.7.4",
-    "nonebot-plugin-orm[default]>=0.8.2",
+    "nonebot-plugin-orm[default]>=0.8.3",
+    "nonebot-plugin-uniconf>=0.1.3",
     "pillow>=10.1",
 ]
 readme = "README.md"
@@ -35,12 +37,14 @@ include = ["amrita_plugin_memory", "amrita_plugin_memory.*"]
 name = "OneBot V11"
 module_name = "nonebot.adapters.onebot.v11"
 
-[tool.uv]
-dev-dependencies = [
+[dependency-groups]
+dev = [
     "ruff>=0.12.8",
     # `ambot memory` 依赖 0.2.1 起的 entry point extras（[full_load]）支持
     "ambot-inlinectl>=0.2.1",
 ]
+
+[tool.uv]
 package = true
 
 [tool.ruff]

@@ -1,6 +1,7 @@
 """Hook 注册与生命周期管理。"""
 
 import time
+from typing import Any, cast
 
 from amrita.plugins.chat.runtime import try_get_amrita_ctx
 from amrita_core.hook.event import PreCompletionEvent
@@ -9,6 +10,7 @@ from amrita_core.types import Message
 from nonebot import get_driver, logger
 
 from ..config import DataManager
+from ..permissions import matches_target_user
 from . import _state
 
 
@@ -23,7 +25,9 @@ async def _setup_subconscious_hook() -> None:
         amrita_ctx = try_get_amrita_ctx(event.chat_object)
         if amrita_ctx is None:
             return
-        if str(amrita_ctx["event"].user_id) != runner.target_user_id:
+        ctx_map = cast(dict[str, Any], amrita_ctx)
+        target = ctx_map.get("envelope") or ctx_map.get("event")
+        if not matches_target_user(target, runner.target_user_id):
             return
 
         try:
