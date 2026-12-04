@@ -11,6 +11,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, cast
 
+from amrita.platform import registry
+from amrita.platform.dto import PRIVATE, Scope
+from amrita.utils.send import resolve_sender
 from amrita_core import ToolContext, on_tools
 from amrita_core.libchat import call_completion, get_last_response
 from amrita_core.types import CONTENT_LIST_TYPE, Message
@@ -19,7 +22,7 @@ from chromadb.api.types import Include
 from jinja2 import Template
 from nonebot import logger
 
-from ..keys import make_scope_id
+from ..keys import parse_target_user, resolve_user_uni_id
 from ..permissions import (
     can_read_knowledge,
     can_read_profile,
@@ -79,7 +82,7 @@ def _get_partition_id() -> str:
     uid = _state.get_target_user_id()
     if not uid:
         raise RuntimeError("target_user_id not configured")
-    return make_scope_id(uid, is_group=False)
+    return resolve_user_uni_id(uid)
 
 
 def _tools_err(message: str) -> str:
@@ -293,17 +296,46 @@ async def subconscious_send_to_user(data: dict[str, Any]) -> str:
     pending.append({"content": content, "timestamp": ts})
     await runner._save_state()
     try:
-        from nonebot import get_bot
-
-        bot = get_bot()
-        await bot.send_private_msg(
-            user_id=int(runner._config.target_user_id), message=content
-        )
+        await _send_private_text(runner._config.target_user_id, content)
         logger.info(f"[Subconscious] Message sent: {content[:80]}")
         return _tools_ok(status="sent", content=content, timestamp=ts)
     except Exception as e:
         logger.warning(f"[Subconscious] Send failed (queued): {e}")
         return _tools_ok(status="queued", content=content, timestamp=ts)
+
+
+async def _send_private_text(target_user_id: str, content: str) -> None:
+    """按平台优先顺序尝试可用 Bot 的 Sender，单路失败时继续回退。"""
+    from nonebot import get_bots
+
+    platform, raw_uid = parse_target_user(target_user_id)
+    if not raw_uid:
+        raise ValueError("target_user_id 未配置")
+    scope = Scope(platform=platform, kind=PRIVATE, id=raw_uid)
+    bots = list(get_bots().values())
+    if not bots:
+        raise RuntimeError("没有可用的 Bot 连接")
+    matched = [
+        b
+        for b in bots
+        if (port := registry.resolve_bot(b)) is not None and port.name == platform
+    ]
+    last_err: Exception | None = None
+    for bot in (*matched, *(b for b in bots if b not in matched)):
+        sender = resolve_sender(bot, scope)
+        if sender is None:
+            continue
+        try:
+            await sender.send_text(content)
+            return
+        except Exception as e:
+            last_err = e
+            logger.warning(
+                f"[Subconscious] 通过 Bot {bot.self_id} 发送失败，尝试回退: {e}"
+            )
+    if last_err is not None:
+        raise RuntimeError(f"向 {scope} 发送消息失败: {last_err}") from last_err
+    raise RuntimeError(f"当前没有可向 {scope} 发送消息的平台端口")
 
 
 @on_tools(READ_CHAT_CONTEXT_SCHEMA, strict=True, bound_to=_SUBCONSCIOUS_TOOLS)
@@ -312,15 +344,15 @@ async def subconscious_read_chat_context(data: dict[str, Any]) -> str:
     if not uid_str:
         return _tools_err("target_user_id not configured")
     try:
-        user_id = int(uid_str)
-    except ValueError:
-        return _tools_err(f"invalid target_user_id: {uid_str}")
+        uni_id = resolve_user_uni_id(uid_str)
+    except ValueError as e:
+        return _tools_err(str(e))
     limit = int(data.get("limit", 10))
     try:
         from nonebot_plugin_amrita.memory import CachedUserDataRepository
 
         repo = CachedUserDataRepository()
-        mem = await repo.get_memory(make_scope_id(user_id, is_group=False))
+        mem = await repo.get_memory(uni_id)
         messages = mem.memory_json.messages
         recent = messages[-limit:] if len(messages) > limit else messages
         return json.dumps(

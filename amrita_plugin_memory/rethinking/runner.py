@@ -30,7 +30,7 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
 from ..config import DATA_PATH, SubconsciousConfig
-from ..keys import make_scope_id
+from ..keys import resolve_user_uni_id
 from ..models import SubconsciousState
 from ..profile_store import PROFILE_PATH, ProfileResult, read_profile
 from . import _state
@@ -509,8 +509,13 @@ class SubconsciousRunner:
             response = resp_state.response
             if response is None:
                 return
-            usg = response.usage or UniResponseUsage(
-                prompt_tokens=0, completion_tokens=0, total_tokens=0
+            # gather_usage 原地累加 base，先拷贝避免污染 response.usage
+            usg = (
+                response.usage.model_copy()
+                if response.usage is not None
+                else UniResponseUsage(
+                    prompt_tokens=0, completion_tokens=0, total_tokens=0
+                )
             )
             usage = gather_usage(usg, resp_state.extra_usage)
             insights = await InsightsModel.get()
@@ -532,7 +537,7 @@ class SubconsciousRunner:
             return
         try:
             repo = CachedUserDataRepository()
-            meta = await repo.get_metadata(make_scope_id(uid, is_group=False))
+            meta = await repo.get_metadata(resolve_user_uni_id(uid))
             add_usage(meta, usage)
             await repo.update_metadata(meta)
             logger.debug(
@@ -746,7 +751,7 @@ class SubconsciousRunner:
     async def _read_recent_sessions(self, n: int = 5) -> list[SessionSummary]:
         """读取目标用户最近 N 个归档 sessions，按需生成摘要并缓存。"""
         try:
-            uid = make_scope_id(self._config.target_user_id, is_group=False)
+            uid = resolve_user_uni_id(self._config.target_user_id)
             repo = CachedUserDataRepository()
             raw = await repo.get_sesssions(uid)
             if not raw:

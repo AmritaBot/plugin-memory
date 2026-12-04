@@ -2,7 +2,8 @@ import json
 from datetime import datetime
 from typing import Any, cast
 
-from amrita.plugins.chat.runtime import AmritaBotContext
+from amrita.platform.dto import Envelope
+from amrita.plugins.chat.runtime import get_amrita_ctx
 from amrita.plugins.chat.utils.sql import get_uni_user_id
 from amrita_core import (
     FunctionDefinitionSchema,
@@ -12,26 +13,29 @@ from amrita_core import (
     on_tools,
 )
 from nonebot import logger
-from nonebot.adapters.onebot.v11 import Event as OB11Event
+from nonebot.adapters import Event
 
 from .config import DataManager
 from .keys import Scope, resolve_scope_uni_id
-from .memo import MemoTooLongError, get_memo, set_memo
+from .memo import MemoTooLongError, append_memo_text, get_memo, set_memo
 from .vector import AsyncUserMemory, MemoryMetadata, get_db_conn
 
 
-def _get_event(ctx: ToolContext) -> OB11Event:
-    """从 ToolContext 中提取 OneBot V11 原始事件"""
+def _get_event(ctx: ToolContext) -> Envelope | Event:
+    """从 ToolContext 提取当前会话的 Envelope 或原始事件。"""
     assert ctx.ctx.chat_object
-    amrictx: AmritaBotContext = ctx.ctx.chat_object._hook_kwargs["amrita"]
-    return amrictx["event"]
+    amrictx = cast(dict[str, Any], get_amrita_ctx(ctx.ctx.chat_object))
+    target = amrictx.get("envelope") or amrictx.get("event")
+    if target is None:
+        raise RuntimeError("AmritaBotContext 缺少 envelope/event")
+    return target
 
 
 def _resolve_scope_id(ctx: ToolContext, scope: str) -> str:
-    """根据 scope 返回对应的分区 key（框架 uni_id）
+    """根据 scope 返回对应的分区 key（框架跨平台 uni_id）。
 
-    - scope="group": 群共享记忆，返回 f"QQPlatform_Group_{group_id}"
-    - scope="user":  用户专属记忆，返回 f"QQPlatform_Private_{user_id}"（群聊私聊互通）
+    - scope="group": 群共享记忆
+    - scope="user":  用户专属记忆（群聊私聊互通）
     """
     return resolve_scope_uni_id(_get_event(ctx), scope)
 
@@ -480,8 +484,7 @@ async def list_memory(ctx: ToolContext) -> str:
 
 @on_tools(READ_MEMO_FUN, custom_run=True, strict=True)
 async def read_memo(ctx: ToolContext) -> str:
-    event: OB11Event = _get_event(ctx)
-    uni_id = get_uni_user_id(event)
+    uni_id = get_uni_user_id(_get_event(ctx))
     try:
         content = await get_memo(uni_id)
     except Exception as e:
@@ -496,15 +499,12 @@ async def read_memo(ctx: ToolContext) -> str:
 async def append_memo(ctx: ToolContext) -> str:
     if err := _check_required(ctx, "append_memo", "content"):
         return err
-    event: OB11Event = _get_event(ctx)
-    uni_id = get_uni_user_id(event)
+    uni_id = get_uni_user_id(_get_event(ctx))
     addition: str = str(ctx.data["content"]).strip()
     if not addition:
         return _err("追加内容为空")
     try:
-        current = await get_memo(uni_id)
-        merged = f"{current}\n{addition}" if current else addition
-        await set_memo(uni_id, merged)
+        merged = await append_memo_text(uni_id, addition)
     except MemoTooLongError as e:
         return _err(str(e))
     except Exception as e:
@@ -519,8 +519,7 @@ async def append_memo(ctx: ToolContext) -> str:
 async def update_memo(ctx: ToolContext) -> str:
     if err := _check_required(ctx, "update_memo", "content"):
         return err
-    event: OB11Event = _get_event(ctx)
-    uni_id = get_uni_user_id(event)
+    uni_id = get_uni_user_id(_get_event(ctx))
     content: str = ctx.data["content"]
     try:
         await set_memo(uni_id, content)

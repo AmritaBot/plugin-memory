@@ -1,6 +1,6 @@
 """L1 备忘录 — 常驻注入的 LLM 管理用户元信息。
 
-- 存储：per-uni_id 单行（``QQPlatform_Private_{qq}`` / ``QQPlatform_Group_{id}``）
+- 存储：per-uni_id 单行（``QQPlatform_Private_{qq}`` / ``QQPlatform_Group_{id}`` 等跨平台主键）
 - 注入：pre-completion hook，群聊注入群 memo，私聊注入个人 memo
 - 维护：LLM 通过 ``update_memo`` 工具整篇替换，服务端做字数硬校验
 """
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any, cast
 
 import aiologic
 from amrita.plugins.chat.runtime import try_get_amrita_ctx
@@ -83,6 +84,40 @@ async def set_memo(uni_id: str, content: str) -> None:
         _cache[uni_id] = content
 
 
+async def append_memo_text(uni_id: str, addition: str) -> str:
+    """在写锁内原子完成读取、拼接与落库，避免并发追加互相覆盖。"""
+    cfg = await DataManager().safe_get_config()
+    async with _write_lock:
+        async with get_session() as session:
+            async with session.begin():
+                row = (
+                    await session.execute(
+                        select(UserMemo).where(UserMemo.user_id == uni_id)
+                    )
+                ).scalar_one_or_none()
+                current = row.content if row is not None else ""
+                merged = f"{current}\n{addition}" if current else addition
+                if len(merged) > cfg.memo_max_chars:
+                    raise MemoTooLongError(
+                        f"备忘录长度 {len(merged)} 超过上限 {cfg.memo_max_chars}，请压缩后重试"
+                    )
+                if row is None:
+                    meta = (
+                        await session.execute(
+                            select(UserMetadata).where(UserMetadata.user_id == uni_id)
+                        )
+                    ).scalar_one_or_none()
+                    if meta is None:
+                        session.add(UserMetadata(user_id=uni_id))
+                    session.add(UserMemo(user_id=uni_id, content=merged))
+                else:
+                    row.content = merged
+                    row.version += 1
+                    row.updated_at = datetime.now()
+        _cache[uni_id] = merged
+        return merged
+
+
 def _format_memo(content: str) -> str:
     return (
         "以下是关于当前对话主体的备忘信息，位于<MEMO>块\n"
@@ -101,8 +136,12 @@ async def _setup_memo_hook() -> None:
         amrita_ctx = try_get_amrita_ctx(event.chat_object)
         if amrita_ctx is None:
             return
+        ctx_map = cast(dict[str, Any], amrita_ctx)
+        target = ctx_map.get("envelope") or ctx_map.get("event")
+        if target is None:
+            return
         # 群聊事件 → 群 uni_id；私聊事件 → 个人 uni_id
-        uni_id = get_uni_user_id(amrita_ctx["event"])
+        uni_id = get_uni_user_id(target)
         memo = await get_memo(uni_id)
         if not memo:
             return

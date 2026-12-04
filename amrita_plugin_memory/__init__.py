@@ -1,6 +1,11 @@
+import sys
+
 from nonebot import get_driver, require
 from nonebot.plugin import PluginMetadata
 
+# 兼容 amrita 1.22 内置插件直接 import nonebot_plugin_alconna 未走 require 的场景
+if "nonebot_plugin_alconna" not in sys.modules:
+    require("nonebot_plugin_alconna")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_amrita")
@@ -11,10 +16,9 @@ require("amrita.plugins.menu")
 __plugin_meta__ = PluginMetadata(
     name="Amrita长期记忆",
     description="长期记忆、备忘录与潜意识调度",
-    usage="/memory (list|search|delete|memo|dmn) [参数]",
+    usage="/memory (list|search|delete|memo) [参数]",
     homepage="https://github.com/AmritaBot/plugin-memory",
     type="application",
-    supported_adapters={"~onebot.v11"},
 )
 
 from . import (
