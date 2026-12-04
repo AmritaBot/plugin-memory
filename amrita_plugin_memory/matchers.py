@@ -207,7 +207,7 @@ async def _send_heatmap(matcher: Matcher) -> None:
         )
         await matcher.finish(caption)
 
-    await memory_cmd.send(UniMessage.image(raw=png))
+    await UniMessage.image(raw=png).send()
     await matcher.finish(caption)
 
 

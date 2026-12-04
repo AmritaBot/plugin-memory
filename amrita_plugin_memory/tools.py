@@ -17,7 +17,7 @@ from nonebot.adapters import Event
 
 from .config import DataManager
 from .keys import Scope, resolve_scope_uni_id
-from .memo import MemoTooLongError, get_memo, set_memo
+from .memo import MemoTooLongError, append_memo_text, get_memo, set_memo
 from .vector import AsyncUserMemory, MemoryMetadata, get_db_conn
 
 
@@ -504,9 +504,7 @@ async def append_memo(ctx: ToolContext) -> str:
     if not addition:
         return _err("追加内容为空")
     try:
-        current = await get_memo(uni_id)
-        merged = f"{current}\n{addition}" if current else addition
-        await set_memo(uni_id, merged)
+        merged = await append_memo_text(uni_id, addition)
     except MemoTooLongError as e:
         return _err(str(e))
     except Exception as e:

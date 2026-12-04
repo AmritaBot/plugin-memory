@@ -305,7 +305,7 @@ async def subconscious_send_to_user(data: dict[str, Any]) -> str:
 
 
 async def _send_private_text(target_user_id: str, content: str) -> None:
-    """通过 Amrita 平台 Sender 主动推送私聊文本，不绑定单一适配器。"""
+    """按平台优先顺序尝试可用 Bot 的 Sender，单路失败时继续回退。"""
     from nonebot import get_bots
 
     platform, raw_uid = parse_target_user(target_user_id)
@@ -320,11 +320,21 @@ async def _send_private_text(target_user_id: str, content: str) -> None:
         for b in bots
         if (port := registry.resolve_bot(b)) is not None and port.name == platform
     ]
+    last_err: Exception | None = None
     for bot in (*matched, *(b for b in bots if b not in matched)):
         sender = resolve_sender(bot, scope)
-        if sender is not None:
+        if sender is None:
+            continue
+        try:
             await sender.send_text(content)
             return
+        except Exception as e:
+            last_err = e
+            logger.warning(
+                f"[Subconscious] 通过 Bot {bot.self_id} 发送失败，尝试回退: {e}"
+            )
+    if last_err is not None:
+        raise RuntimeError(f"向 {scope} 发送消息失败: {last_err}") from last_err
     raise RuntimeError(f"当前没有可向 {scope} 发送消息的平台端口")
 
 

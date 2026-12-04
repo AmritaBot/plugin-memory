@@ -15,7 +15,8 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from amrita.platform.dto import Envelope
+from amrita.platform import registry
+from amrita.platform.dto import PRIVATE, Envelope
 from amrita.platform.identity import parse_uni_id, uni_id
 from amrita.platform.shim import envelope_from
 from amrita.plugins.chat.utils.sql import make_uni_id
@@ -55,17 +56,33 @@ def make_scope_id(
     return make_uni_id(payload, is_group=is_group, platform=platform)
 
 
+def infer_event_platform(event: Event) -> str:
+    """无法构造 Envelope 时推导原始事件平台名，避免非 QQ 事件误落默认分区。"""
+    if (port := registry.resolve(event)) is not None:
+        return port.name
+    mod = type(event).__module__.lower()
+    if "onebot" in mod or "milky" in mod or ".qq." in mod or mod.endswith(".qq"):
+        return "qq"
+    if mod.startswith("nonebot.adapters."):
+        parts = mod.split(".")
+        if len(parts) >= 3 and parts[2]:
+            return parts[2]
+    platform = getattr(event, "platform", None)
+    if isinstance(platform, str) and platform.strip():
+        return platform.strip().lower()
+    return _DEFAULT_PLATFORM
+
+
 def parse_target_user(
     raw_id: str, *, default_platform: str = _DEFAULT_PLATFORM
 ) -> tuple[str, str]:
-    """解析配置中的目标用户标识为 ``(platform, user_id)``。
-
-    支持三种写法：完整 uni_id、``platform:id``、裸 ID（默认归入 default_platform）。
-    """
+    """将完整 uni_id、platform:id 或裸 ID 归一为 (platform, user_id)，裸 ID 默认归入 default_platform。"""
     value = raw_id.strip()
     if not value:
         return "", ""
     if parsed := parse_uni_id(value):
+        if parsed.kind != PRIVATE:
+            return "", ""
         return parsed.platform, parsed.id
     if ":" in value:
         prefix, rest = value.split(":", 1)
@@ -77,7 +94,7 @@ def parse_target_user(
 def resolve_user_uni_id(
     raw_id: str, *, default_platform: str = _DEFAULT_PLATFORM
 ) -> str:
-    """将配置中的目标用户标识归一化为私聊分区键。"""
+    """将目标用户配置归一为私聊分区键，空配置抛 ValueError。"""
     platform, uid = parse_target_user(raw_id, default_platform=default_platform)
     if not uid:
         raise ValueError("target_user_id 未配置")
@@ -85,11 +102,7 @@ def resolve_user_uni_id(
 
 
 def resolve_scope_uni_id(target: Envelope | Event, scope: str) -> str:
-    """根据 scope 从 Envelope 或原始事件解析出分区键。
-
-    - ``scope="group"``: 群共享记忆
-    - ``scope="user"``:  用户专属记忆（群聊私聊互通）
-    """
+    """按 scope（group 群共享 / user 个人）提取分区键，私聊传 group 抛 ValueError。"""
     if isinstance(target, Envelope):
         env: Envelope | None = target
         raw_event: Event | None = None
@@ -111,16 +124,17 @@ def resolve_scope_uni_id(target: Envelope | Event, scope: str) -> str:
         raise ValueError(f"无效的 scope: {scope}")
 
     assert raw_event is not None
+    platform = infer_event_platform(raw_event)
     if scope == "group":
         group_id = getattr(raw_event, "group_id", None)
         if group_id is None:
             raise ValueError("当前不在群聊中，无法使用群共享记忆")
-        return make_scope_id(group_id, is_group=True)
+        return make_scope_id(group_id, is_group=True, platform=platform)
     if scope == "user":
         user_id = event_user_id(raw_event)
         if user_id is None:
             raise ValueError("Event has no user_id attribute")
-        return make_scope_id(user_id, is_group=False)
+        return make_scope_id(user_id, is_group=False, platform=platform)
     raise ValueError(f"无效的 scope: {scope}")
 
 

@@ -84,6 +84,40 @@ async def set_memo(uni_id: str, content: str) -> None:
         _cache[uni_id] = content
 
 
+async def append_memo_text(uni_id: str, addition: str) -> str:
+    """在写锁内原子完成读取、拼接与落库，避免并发追加互相覆盖。"""
+    cfg = await DataManager().safe_get_config()
+    async with _write_lock:
+        async with get_session() as session:
+            async with session.begin():
+                row = (
+                    await session.execute(
+                        select(UserMemo).where(UserMemo.user_id == uni_id)
+                    )
+                ).scalar_one_or_none()
+                current = row.content if row is not None else ""
+                merged = f"{current}\n{addition}" if current else addition
+                if len(merged) > cfg.memo_max_chars:
+                    raise MemoTooLongError(
+                        f"备忘录长度 {len(merged)} 超过上限 {cfg.memo_max_chars}，请压缩后重试"
+                    )
+                if row is None:
+                    meta = (
+                        await session.execute(
+                            select(UserMetadata).where(UserMetadata.user_id == uni_id)
+                        )
+                    ).scalar_one_or_none()
+                    if meta is None:
+                        session.add(UserMetadata(user_id=uni_id))
+                    session.add(UserMemo(user_id=uni_id, content=merged))
+                else:
+                    row.content = merged
+                    row.version += 1
+                    row.updated_at = datetime.now()
+        _cache[uni_id] = merged
+        return merged
+
+
 def _format_memo(content: str) -> str:
     return (
         "以下是关于当前对话主体的备忘信息，位于<MEMO>块\n"

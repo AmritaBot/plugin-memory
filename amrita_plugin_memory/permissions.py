@@ -14,14 +14,13 @@ from __future__ import annotations
 from typing import Any, cast
 
 from amrita.platform.dto import Envelope
-from amrita.platform.identity import parse_uni_id
 from amrita.platform.shim import envelope_from
 from amrita.plugins.perm.API.rules import PermTarget
 from amrita.plugins.perm.identity import matches_superuser
 from amrita.utils.events import event_user_id
 from nonebot import get_driver, logger
 
-from .keys import parse_target_user
+from .keys import infer_event_platform, parse_target_user
 
 # 读取知识库所需的权限节点
 KNOWLEDGE_NODE = "memory.knowledge"
@@ -62,25 +61,26 @@ async def _has_node(target: PermTarget, node: str) -> bool:
 
 
 def matches_target_user(target: PermTarget, configured: str) -> bool:
-    """判定事件发起者是否与配置的 target_user_id 匹配。
-
-    裸 ID 仅比对 user_id；带平台前缀或完整 uni_id 时同时校验 platform。
-    """
+    """同时校验平台与用户 ID，防止裸 target_user_id 跨平台误匹配。"""
     value = configured.strip()
     if target is None or not value:
         return False
+    cfg_platform, cfg_uid = parse_target_user(value)
+    if not cfg_uid:
+        return False
     env = _resolve_envelope(target)
     if env is not None:
-        if not env.actor.user_id:
-            return False
-        if ":" not in value and parse_uni_id(value) is None:
-            return env.actor.user_id == value
-        cfg_platform, cfg_uid = parse_target_user(value)
-        return env.actor.platform == cfg_platform and env.actor.user_id == cfg_uid
+        return (
+            bool(env.actor.user_id)
+            and env.actor.platform == cfg_platform
+            and env.actor.user_id == cfg_uid
+        )
     if isinstance(target, Envelope):
         return False
     raw_uid = event_user_id(target)
-    return raw_uid is not None and raw_uid == value
+    if raw_uid is None:
+        return False
+    return infer_event_platform(target) == cfg_platform and raw_uid == cfg_uid
 
 
 async def can_read_knowledge(target: PermTarget) -> bool:
@@ -88,13 +88,8 @@ async def can_read_knowledge(target: PermTarget) -> bool:
     if target is None:
         return False
     env = _resolve_envelope(target)
-    if env is not None:
-        if matches_superuser(env, _ENV_ADMINS):
-            return True
-    elif not isinstance(target, Envelope):
-        raw_uid = event_user_id(target)
-        if raw_uid is not None and raw_uid in _ENV_ADMINS:
-            return True
+    if env is not None and matches_superuser(env, _ENV_ADMINS):
+        return True
     if await _has_node(target, ADMIN_NODE):
         return True
     return await _has_node(target, KNOWLEDGE_NODE)
